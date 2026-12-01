@@ -1,6 +1,6 @@
 """policy: 小さな「行動の層」（C++ 版 cpp/policy.hpp と同じ計算）。
 SigLIP 2 のパッチ特徴 (64,768) と指示文のベクトル (768) から「つかむ場所」「置く場所」を 8×8 のマスの点数で出す。
-  点数_i = (p_i U)·(t V) / √r + p_i·a"""
+  点数_i = (p_i U)·v / √r + p_i·a、v = t V か relu(t A + c) V（hd>0: 言葉側に小さな MLP）"""
 import json, struct, math, numpy as np
 import scene as S_
 
@@ -69,13 +69,17 @@ def save_temb(path, E):
 
 def save_policy(P, path, info=None):
     j = {"mu": list(P["mu"]), "sd": list(P["sd"]), "info": info or {}}
-    for h in ("pick", "place"): j[h] = {"r": P[h]["r"], "U": P[h]["U"].ravel().tolist(), "V": P[h]["V"].ravel().tolist(), "a": P[h]["a"].tolist()}
+    for h in ("pick", "place"):
+        H = P[h]; j[h] = {"r": H["r"], "U": H["U"].ravel().tolist(), "V": H["V"].ravel().tolist(), "a": H["a"].tolist()}
+        if H.get("hd"): j[h].update(hd=H["hd"], A=H["A"].ravel().tolist(), c=H["c"].tolist())
     open(path, "w").write(json.dumps(j))
 
 def load_policy(path):
     j = json.load(open(path)); P = {"mu": np.array(j["mu"]), "sd": np.array(j["sd"])}
     for h in ("pick", "place"):
-        r = j[h]["r"]; P[h] = {"r": r, "U": np.array(j[h]["U"]).reshape(D, r), "V": np.array(j[h]["V"]).reshape(D, r), "a": np.array(j[h]["a"])}
+        r = j[h]["r"]; hd = j[h].get("hd", 0)
+        P[h] = {"r": r, "hd": hd, "U": np.array(j[h]["U"]).reshape(D, r), "V": np.array(j[h]["V"]).reshape(hd or D, r), "a": np.array(j[h]["a"])}
+        if hd: P[h]["A"] = np.array(j[h]["A"]).reshape(D, hd); P[h]["c"] = np.array(j[h]["c"])
     return P
 
 # ---------------------------------------------------------------- 計算
@@ -84,10 +88,14 @@ def text_in(f):
 
 def standardize(P, raw): return ((raw - P["mu"]) / P["sd"]).astype(np.float32)
 
+def text_hidden(h, T):
+    """文 (…,768) → MLP の隠れ層（hd=0 ならそのまま）"""
+    return np.maximum(0.0, T @ h["A"] + h["c"]) if h.get("hd") else T
+
 def scores(h, Ps, t):
     """Ps: (64,768) 標準化済み、t: (768,) → (64,)"""
     Ps = Ps.astype(np.float64)
-    return (Ps @ h["U"]) @ (t @ h["V"]) / math.sqrt(h["r"]) + Ps @ h["a"]
+    return (Ps @ h["U"]) @ (text_hidden(h, t) @ h["V"]) / math.sqrt(h["r"]) + Ps @ h["a"]
 
 def softmax(s):
     e = np.exp(s - s.max(-1, keepdims=True)); return e / e.sum(-1, keepdims=True)
@@ -133,11 +141,15 @@ def fit_norm(tok):
     x = tok.reshape(-1, D).astype(np.float64); mu = x.mean(0)
     return mu, np.sqrt(((x - mu) ** 2).mean(0)) + 1e-6
 
-def init_head(rank, g):
+def init_head(rank, g, hidden=0):
     b = math.sqrt(3.0 / D)
     U = np.array([(g.uni() * 2 - 1) * b for _ in range(D * rank)]).reshape(D, rank)
-    V = np.array([(g.uni() * 2 - 1) * b for _ in range(D * rank)]).reshape(D, rank)
-    return {"r": rank, "U": U, "V": V, "a": np.zeros(D)}
+    H = {"r": rank, "hd": hidden, "U": U, "a": np.zeros(D)}
+    if hidden:
+        bA = math.sqrt(6.0 / D); H["A"] = np.array([(g.uni() * 2 - 1) * bA for _ in range(D * hidden)]).reshape(D, hidden); H["c"] = np.zeros(hidden)
+    vin = hidden or D; bV = math.sqrt(3.0 / vin)
+    H["V"] = np.array([(g.uni() * 2 - 1) * bV for _ in range(vin * rank)]).reshape(vin, rank)
+    return H
 
 def prepare(P, seeds, tok, temb, samples):
     Ps = ((tok - P["mu"]) / P["sd"]).astype(np.float32).astype(np.float64)
@@ -153,7 +165,8 @@ def head_grad(h, Ps, TT, samples, Y):
     r = h["r"]; inv = 1 / math.sqrt(r); M = len(samples)
     sidx = np.array([s[0] for s in samples]); tidx = np.array([s[3] for s in samples])
     u = Ps @ h["U"]; lin = Ps @ h["a"]                         # (S,64,r), (S,64)
-    v = TT[tidx] @ h["V"]                                      # (M,r)
+    Ht = text_hidden(h, TT)                                    # 文ごとの MLP の隠れ層（hd=0 なら文そのもの）
+    v = (Ht @ h["V"])[tidx]                                    # (M,r)
     sc = np.einsum("mir,mr->mi", u[sidx], v) * inv + lin[sidx]
     p = softmax(sc)
     loss = -(Y * np.log(np.maximum(p, 1e-300))).sum() / M
@@ -164,20 +177,24 @@ def head_grad(h, Ps, TT, samples, Y):
     ga = np.einsum("sid,si->d", Ps, gs)
     W = np.einsum("mi,mir->mr", g, u[sidx]) * inv
     Wt = np.zeros((len(TT), r)); np.add.at(Wt, tidx, W)
-    gV = TT.T @ Wt
-    return loss, gU, gV, ga
+    gV = Ht.T @ Wt
+    gA = gc = None
+    if h.get("hd"):
+        Gz = (Wt @ h["V"].T) * (Ht > 0); gA = TT.T @ Gz; gc = Gz.sum(0)
+    return loss, gU, gV, ga, gA, gc
 
-def train(seeds, tok, temb, samples, rank=64, steps=300, lr=3e-3, lam=1e-4, log=print):
+def train(seeds, tok, temb, samples, rank=64, steps=300, lr=3e-3, lam=1e-4, log=print, hidden=0):
     mu, sd = fit_norm(tok); P = {"mu": mu, "sd": sd}
     Ps, TT, Yp, Yq = prepare(P, seeds, tok, temb, samples)
-    g = S_.Rng(12345); P["pick"] = init_head(rank, g); P["place"] = init_head(rank, g)
-    opt = {(h, k): Adam() for h in ("pick", "place") for k in "UVa"}
+    g = S_.Rng(12345); P["pick"] = init_head(rank, g, hidden); P["place"] = init_head(rank, g, hidden)
+    opt = {(h, k): Adam() for h in ("pick", "place") for k in "UVaAc"}
     for it in range(1, steps + 1):
         L = []
         for h, Y in (("pick", Yp), ("place", Yq)):
-            H = P[h]; loss, gU, gV, ga = head_grad(H, Ps, TT, samples, Y); L.append(loss)
+            H = P[h]; loss, gU, gV, ga, gA, gc = head_grad(H, Ps, TT, samples, Y); L.append(loss)
             gU += lam * H["U"]; gV += lam * H["V"]
             opt[h, "U"].step(H["U"], gU, lr); opt[h, "V"].step(H["V"], gV, lr); opt[h, "a"].step(H["a"], ga, lr)
+            if H.get("hd"): gA += lam * H["A"]; opt[h, "A"].step(H["A"], gA, lr); opt[h, "c"].step(H["c"], gc, lr)
         if it == 1 or it % 25 == 0 or it == steps: log("step %d loss pick %.6f place %.6f" % (it, L[0], L[1]))
     return P
 

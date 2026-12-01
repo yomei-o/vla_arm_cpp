@@ -105,7 +105,8 @@ table.res td:first-child, table.res th:first-child { text-align: left; }
       <li><b>読む</b>：指示文を SigLIP 2 の言葉側に通して 768 次元のベクトルにします。選んだ文は前もって計算したもの、自由な文はその場でブラウザが計算します（語彙 25.6 万語の表は、文に出た語の塊だけ取ってきます）。</li>
       <li><b>動く</b>：小さな層（双線形、ランク 64）が、マスごとに「ここをつかむ」「ここに置く」の点数を出します。一番高いマスのまわり 3×3 の重心が、アームの行き先です。</li>
     </ol>
-    <p>学習したのは 3 の層だけです（SigLIP 2 は凍結）。机の絵は C++ で描いた 3000 枚、指示は日本語と英語の 11 通りの言い方です。</p>
+    <p>学習したのは 3 の層だけです（SigLIP 2 は凍結）。机の絵は C++ で描いた 3000 枚、指示は雛形と言い換えを組み合わせた日本語・英語の約 6000 文（「赤いの」「ボール」のような省略も、机の上で 1 つに決まるときだけ使います）。</p>
+    <p><b>わかったこと</b>：SigLIP 2 の文のベクトルからは、形はほぼ取り出せますが、「どの色が物で、どの色がお皿か」は線形ではあまり取り出せません（6 割）。そこで 3 の層の言葉側に小さな MLP を挟んでいます。</p>
     <p style="margin-bottom:0">ソース：<a href="https://github.com/yomei-o/vla_arm_cpp">github.com/yomei-o/vla_arm_cpp</a>（C++ と Python で同じ計算）。SigLIP 2 の重みは Google（Apache 2.0）。</p>
   </div>
 </main>
@@ -117,7 +118,7 @@ const SHAPE_JA = ["四角", "ボール", "三角"];
 const COLOR_CSS = ["#d72626", "#2355d7", "#239b3c", "#ebc823", "#8737b4", "#f07d19"];
 const status = (s) => { $("status").textContent = s; };
 let R = null, scene = null, texts = null, busy = false, last = null;
-const PLATE_R = 34;   // 公開中の vla.js（cpp/scene.hpp）と同じ
+const PLATE_R = 44;   // cpp/scene.hpp と同じ
 const W = 512, SC = 2, BASE = [128, 284], L1 = 165, L2 = 165, HOME = [215, 272];   // HOME: 待機位置（カメラに写らない下の帯）
 const arm = { x: HOME[0], y: HOME[1], z: 1, open: 1, held: -1, ox: 0, oy: 0 };   // held: 持っている物、ox/oy: 手からのずれ
 

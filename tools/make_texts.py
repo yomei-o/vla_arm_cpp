@@ -63,19 +63,19 @@ def add(text, c, s, p, split, lang):
 for c in range(6):
     for s in range(3):
         for p in range(6):
-            for _ in range(14): add(ja(rng, "train", c, s, p), c, s, p, "train", "ja")
-            for _ in range(5): add(en(rng, "train", c, s, p), c, s, p, "train", "en")
+            for _ in range(36): add(ja(rng, "train", c, s, p), c, s, p, "train", "ja")
+            for _ in range(8): add(en(rng, "train", c, s, p), c, s, p, "train", "en")
             for _ in range(4): add(ja(rng, "test", c, s, p), c, s, p, "test", "ja")
             for _ in range(2): add(en(rng, "test", c, s, p), c, s, p, "test", "en")
             add(FIXED_C[c] + FIXED_S[s] + "を" + FIXED_C[p] + "お皿に置いて", c, s, p, "fixed", "ja")
 for p in range(6):            # 色だけ・形だけ
     for c in range(6):
-        for _ in range(10): add(ja(rng, "train", c, -1, p), c, -1, p, "train", "ja")
-        for _ in range(2): add(en(rng, "train", c, -1, p), c, -1, p, "train", "en")
+        for _ in range(24): add(ja(rng, "train", c, -1, p), c, -1, p, "train", "ja")
+        for _ in range(4): add(en(rng, "train", c, -1, p), c, -1, p, "train", "en")
         for _ in range(3): add(ja(rng, "test", c, -1, p), c, -1, p, "test", "ja")
     for s in range(3):
-        for _ in range(14): add(ja(rng, "train", -1, s, p), -1, s, p, "train", "ja")
-        for _ in range(3): add(en(rng, "train", -1, s, p), -1, s, p, "train", "en")
+        for _ in range(30): add(ja(rng, "train", -1, s, p), -1, s, p, "train", "ja")
+        for _ in range(5): add(en(rng, "train", -1, s, p), -1, s, p, "train", "en")
         for _ in range(4): add(ja(rng, "test", -1, s, p), -1, s, p, "test", "ja")
 json.dump(out, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False, indent=0)
 from collections import Counter

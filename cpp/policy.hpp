@@ -1,6 +1,7 @@
 // policy.hpp — 小さな「行動の層」。SigLIP 2 のパッチ特徴 (64,768) と指示文のベクトル (768) から、
 // 「つかむ場所」と「置く場所」をそれぞれ 8×8 のマスの点数で出す。python/policy.py と同じ計算。
-//   点数_i = (p_i U)·(t V) / √r + p_i·a      p_i: 標準化したパッチ特徴、t: 正規化した文のベクトル × √768
+//   点数_i = (p_i U)·v / √r + p_i·a      p_i: 標準化したパッチ特徴、t: 正規化した文のベクトル × √768
+//   v = t V（hd=0）か、v = relu(t A + c) V（hd>0: 言葉側に小さな MLP。文のベクトルから「どの色が皿の色か」を取り出すため）
 // マスの点数を softmax し、一番高いマスのまわり 3×3 の重心を机の座標にする。
 #pragma once
 #include "scene.hpp"
@@ -53,18 +54,36 @@ inline std::string read_file(const std::string& p) {
 
 // ------------------------------------------------------------------ 行動の層
 struct Head {
-    int r = 64;
-    std::vector<double> U, V, a;   // U, V: [768][r]、a: [768]
-    void init(int rank, Rng& g) {
-        r = rank; double b = std::sqrt(3.0 / D);
-        U.resize((size_t)D * r); V.resize((size_t)D * r); a.assign(D, 0.0);
+    int r = 64, hd = 0;
+    std::vector<double> U, V, a;   // U: [768][r]、V: [in][r]（in は hd>0 なら hd、でなければ 768）、a: [768]
+    std::vector<double> A, c;      // hd>0 のとき A: [768][hd]、c: [hd]
+    int vin() const { return hd ? hd : D; }
+    void init(int rank, int hidden, Rng& g) {
+        r = rank; hd = hidden; double b = std::sqrt(3.0 / D);
+        U.resize((size_t)D * r); a.assign(D, 0.0);
         for (auto& x : U) x = (g.uni() * 2 - 1) * b;
-        for (auto& x : V) x = (g.uni() * 2 - 1) * b;
+        if (hd) { A.resize((size_t)D * hd); c.assign(hd, 0.0); double bA = std::sqrt(6.0 / D); for (auto& x : A) x = (g.uni() * 2 - 1) * bA; }
+        V.resize((size_t)vin() * r); double bV = std::sqrt(3.0 / vin());
+        for (auto& x : V) x = (g.uni() * 2 - 1) * bV;
+    }
+    // 文 t → v（r）。h には MLP の隠れ層（relu 後）を返す
+    void text_vec(const double* t, double* v, double* h = nullptr) const {
+        std::vector<double> hh;
+        const double* in = t;
+        if (hd) {
+            hh.assign(c.begin(), c.end());
+            for (int d = 0; d < D; d++) { double x = t[d]; const double* row = &A[(size_t)d * hd]; for (int k = 0; k < hd; k++) hh[k] += x * row[k]; }
+            for (auto& x : hh) x = std::max(0.0, x);
+            if (h) std::copy(hh.begin(), hh.end(), h);
+            in = hh.data();
+        }
+        std::fill(v, v + r, 0.0);
+        for (int d = 0; d < vin(); d++) { double x = in[d]; const double* row = &V[(size_t)d * r]; for (int k = 0; k < r; k++) v[k] += x * row[k]; }
     }
     // P: 標準化したパッチ (64,768)、t: 文 (768, ×√768 済み) → 64 の点数
     void scores(const float* P, const double* t, double* s) const {
         std::vector<double> v(r, 0.0), u(r);
-        for (int d = 0; d < D; d++) { double x = t[d]; const double* row = &V[(size_t)d * r]; for (int k = 0; k < r; k++) v[k] += x * row[k]; }
+        text_vec(t, v.data());
         double inv = 1.0 / std::sqrt((double)r);
         for (int i = 0; i < NP; i++) {
             std::fill(u.begin(), u.end(), 0.0); double lin = 0;
@@ -122,10 +141,14 @@ inline void target(double x, double y, double* t) {
 
 // ------------------------------------------------------------------ 保存・読み込み（JSON）
 inline nlohmann::json head_json_(const Head& h) {
-    return {{"r", h.r}, {"U", h.U}, {"V", h.V}, {"a", h.a}};
+    nlohmann::json j = {{"r", h.r}, {"U", h.U}, {"V", h.V}, {"a", h.a}};
+    if (h.hd) { j["hd"] = h.hd; j["A"] = h.A; j["c"] = h.c; }
+    return j;
 }
 inline void head_from_(const nlohmann::json& j, Head& h) {
     h.r = j["r"]; h.U = j["U"].get<std::vector<double>>(); h.V = j["V"].get<std::vector<double>>(); h.a = j["a"].get<std::vector<double>>();
+    h.hd = j.value("hd", 0);
+    if (h.hd) { h.A = j["A"].get<std::vector<double>>(); h.c = j["c"].get<std::vector<double>>(); }
 }
 inline void save_policy(const Policy& P, const std::string& path, const nlohmann::json& info = {}) {
     nlohmann::json j = {{"mu", P.mu}, {"sd", P.sd}, {"pick", head_json_(P.pick)}, {"place", head_json_(P.place)}, {"info", info}};
@@ -237,14 +260,12 @@ inline void fit_norm(Policy& P, const Feats& F) {
 // 1 つの頭の損失と勾配。Ps: 標準化したパッチ（全シーン）、TT: 文（×√768）、Y: 例ごとの目標 64
 // 例はシーンの順に並んでいる前提。シーンを 64 個の塊に分けて並列に計算し、塊の順に足す（スレッド数で結果が変わらない）
 inline double head_grad(const Head& h, const std::vector<float>& Ps, int nscene, const std::vector<double>& TT, int ntext,
-                        const std::vector<Sample>& S, const std::vector<double>& Y, std::vector<double>& gU, std::vector<double>& gV, std::vector<double>& ga) {
-    const int r = h.r; const double inv = 1.0 / std::sqrt((double)r), M = (double)S.size();
-    std::vector<double> Vt((size_t)ntext * r, 0.0);   // 文ごとの v = t V
+                        const std::vector<Sample>& S, const std::vector<double>& Y, std::vector<double>& gU, std::vector<double>& gV, std::vector<double>& ga,
+                        std::vector<double>& gA, std::vector<double>& gc) {
+    const int r = h.r, hd = h.hd; const double inv = 1.0 / std::sqrt((double)r), M = (double)S.size();
+    std::vector<double> Vt((size_t)ntext * r, 0.0), Ht((size_t)ntext * std::max(hd, 1));   // 文ごとの v と MLP の隠れ層
     #pragma omp parallel for schedule(static)
-    for (int t = 0; t < ntext; t++) for (int d = 0; d < D; d++) {
-        double x = TT[(size_t)t * D + d]; const double* row = &h.V[(size_t)d * r];
-        for (int k = 0; k < r; k++) Vt[(size_t)t * r + k] += x * row[k];
-    }
+    for (int t = 0; t < ntext; t++) h.text_vec(&TT[(size_t)t * D], &Vt[(size_t)t * r], hd ? &Ht[(size_t)t * hd] : nullptr);
     std::vector<int> beg(nscene + 1, 0);              // シーンごとの例の範囲
     for (const auto& s : S) beg[s.scene + 1]++;
     for (int k = 0; k < nscene; k++) beg[k + 1] += beg[k];
@@ -292,13 +313,29 @@ inline double head_grad(const Head& h, const std::vector<float>& Ps, int nscene,
         for (int d = 0; d < D; d++) ga[d] += ca[c][d];
         loss += closs[c];
     }
-    // gV = Σ_m t_m ⊗ w_m（先に文ごとに w をまとめる）
+    // gV = Σ_m in_m ⊗ w_m（in は文か MLP の隠れ層。先に文ごとに w をまとめる）
     std::vector<double> Wt((size_t)ntext * r, 0.0);
     for (size_t m = 0; m < S.size(); m++) for (int q = 0; q < r; q++) Wt[(size_t)S[m].text * r + q] += Wm[m * r + q];
-    gV.assign((size_t)D * r, 0.0);
+    const int vin = h.vin(); const std::vector<double>& IN = hd ? Ht : TT;
+    gV.assign((size_t)vin * r, 0.0);
     #pragma omp parallel for schedule(static)
-    for (int d = 0; d < D; d++) for (int t = 0; t < ntext; t++) {
-        double x = TT[(size_t)t * D + d]; for (int q = 0; q < r; q++) gV[(size_t)d * r + q] += x * Wt[(size_t)t * r + q];
+    for (int d = 0; d < vin; d++) for (int t = 0; t < ntext; t++) {
+        double x = IN[(size_t)t * vin + d]; for (int q = 0; q < r; q++) gV[(size_t)d * r + q] += x * Wt[(size_t)t * r + q];
+    }
+    if (hd) {   // MLP へ逆伝播: gz = (Wt V^T) * (h>0)、gA = Σ_t t ⊗ gz、gc = Σ_t gz
+        std::vector<double> Gz((size_t)ntext * hd, 0.0);
+        #pragma omp parallel for schedule(static)
+        for (int t = 0; t < ntext; t++) for (int k = 0; k < hd; k++) {
+            if (Ht[(size_t)t * hd + k] <= 0) continue;
+            double s = 0; for (int q = 0; q < r; q++) s += Wt[(size_t)t * r + q] * h.V[(size_t)k * r + q];
+            Gz[(size_t)t * hd + k] = s;
+        }
+        gA.assign((size_t)D * hd, 0.0); gc.assign(hd, 0.0);
+        #pragma omp parallel for schedule(static)
+        for (int d = 0; d < D; d++) for (int t = 0; t < ntext; t++) {
+            double x = TT[(size_t)t * D + d]; for (int k = 0; k < hd; k++) gA[(size_t)d * hd + k] += x * Gz[(size_t)t * hd + k];
+        }
+        for (int t = 0; t < ntext; t++) for (int k = 0; k < hd; k++) gc[k] += Gz[(size_t)t * hd + k];
     }
     return loss;
 }
@@ -325,19 +362,20 @@ inline TrainData prepare(Policy& P, const Feats& F, const std::vector<float>& te
 }
 
 inline Policy train(const Feats& F, const std::vector<float>& temb, int ntext, const std::vector<Sample>& S,
-                    int rank, int steps, double lr, double lam, FILE* log) {
+                    int rank, int steps, double lr, double lam, FILE* log, int hidden = 0) {
     Policy P; TrainData T = prepare(P, F, temb, ntext, S, true);
-    Rng g(12345); P.pick.init(rank, g); P.place.init(rank, g);
-    Adam aU[2], aV[2], aa[2];
-    std::vector<double> gU, gV, ga;
+    Rng g(12345); P.pick.init(rank, hidden, g); P.place.init(rank, hidden, g);
+    Adam aU[2], aV[2], aa[2], aA[2], ac[2];
+    std::vector<double> gU, gV, ga, gA, gc;
     for (int it = 1; it <= steps; it++) {
         double L[2];
         for (int hh = 0; hh < 2; hh++) {
             Head& h = hh ? P.place : P.pick;
-            L[hh] = head_grad(h, T.Ps, T.ns, T.TT, ntext, S, hh ? T.Yplace : T.Ypick, gU, gV, ga);
+            L[hh] = head_grad(h, T.Ps, T.ns, T.TT, ntext, S, hh ? T.Yplace : T.Ypick, gU, gV, ga, gA, gc);
             for (size_t i = 0; i < gU.size(); i++) gU[i] += lam * h.U[i];
             for (size_t i = 0; i < gV.size(); i++) gV[i] += lam * h.V[i];
             aU[hh].step(h.U, gU, lr); aV[hh].step(h.V, gV, lr); aa[hh].step(h.a, ga, lr);
+            if (h.hd) { for (size_t i = 0; i < gA.size(); i++) gA[i] += lam * h.A[i]; aA[hh].step(h.A, gA, lr); ac[hh].step(h.c, gc, lr); }
         }
         if (log && (it == 1 || it % 25 == 0 || it == steps)) { std::fprintf(log, "step %d loss pick %.6f place %.6f\n", it, L[0], L[1]); std::fflush(log); }
     }

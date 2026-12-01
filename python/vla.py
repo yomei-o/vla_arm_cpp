@@ -2,7 +2,7 @@
   python vla.py render seed out.png [size] [ss]
   python vla.py feats image_weights.bin seed0 n out.bin
   python vla.py texts text_weights.bin tokenizer.json instr.json out [最初の n 文だけ]
-  python vla.py train feats.bin temb.bin instr.json out_policy.json [rank steps lr lam]
+  python vla.py train feats.bin temb.bin instr.json out_policy.json [rank steps lr lam hidden]
   python vla.py eval policy.json feats.bin temb.bin instr.json split...
   python vla.py act image_weights.bin policy.json temb.bin instr.json seed text_no
 """
@@ -40,11 +40,12 @@ def main(a):
         texts = policy.all_texts(json.load(open(a[3], encoding="utf-8")))
         rank = int(a[5]) if len(a) > 5 else 64; steps = int(a[6]) if len(a) > 6 else 300
         lr = float(a[7]) if len(a) > 7 else 3e-3; lam = float(a[8]) if len(a) > 8 else 1e-4
+        hidden = int(a[9]) if len(a) > 9 else 0
         S = policy.make_samples(seeds, texts, "train")
-        print("scenes %d, samples %d, rank %d, steps %d, lr %g, lam %g" % (len(seeds), len(S), rank, steps, lr, lam))
+        print("scenes %d, samples %d, rank %d, steps %d, lr %g, lam %g, hidden %d" % (len(seeds), len(S), rank, steps, lr, lam, hidden))
         t0 = time.time()
-        P = policy.train(seeds, tok, temb, S, rank, steps, lr, lam, log=lambda s: print(s, flush=True))
-        policy.save_policy(P, a[4], {"scenes": len(seeds), "samples": len(S), "rank": rank, "steps": steps, "lr": lr, "lam": lam})
+        P = policy.train(seeds, tok, temb, S, rank, steps, lr, lam, log=lambda s: print(s, flush=True), hidden=hidden)
+        policy.save_policy(P, a[4], {"scenes": len(seeds), "samples": len(S), "rank": rank, "steps": steps, "lr": lr, "lam": lam, "hidden": hidden})
         print("trained by Python -> %s (%.0f s)" % (a[4], time.time() - t0))
     elif cmd == "eval":
         P = policy.load_policy(a[1]); seeds, tok = policy.load_feats(a[2]); temb = policy.load_temb(a[3])

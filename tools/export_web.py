@@ -8,7 +8,8 @@ j = json.load(open(pol))
 r6 = lambda v: [float("%.6g" % x) for x in v]
 j["mu"] = r6(j["mu"]); j["sd"] = r6(j["sd"])
 for h in ("pick", "place"):
-    for k in ("U", "V", "a"): j[h][k] = r6(j[h][k])
+    for k in ("U", "V", "a", "A", "c"):
+        if k in j[h]: j[h][k] = r6(j[h][k])
 open(os.path.join(out, "policy.json"), "w").write(json.dumps(j, separators=(",", ":")))
 E = policy.load_temb(pre + ".bin"); T = json.load(open(pre + ".json", encoding="utf-8"))
 idx = [i for i, t in enumerate(T) if t["split"] == "fixed"]

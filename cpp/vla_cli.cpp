@@ -2,7 +2,7 @@
 //   vla_cli render seed out.ppm [size] [ss]                                   シーンを描く
 //   vla_cli feats image_weights.bin seed0 n out.bin                           シーン seed0..seed0+n-1 のパッチ特徴
 //   vla_cli texts text_weights.bin tokenizer.json html5_entities.txt instr.json out   文の埋め込み（out.bin と out.json）
-//   vla_cli train feats.bin temb.bin instr.json out_policy.json [rank steps lr lam]
+//   vla_cli train feats.bin temb.bin instr.json out_policy.json [rank steps lr lam hidden]   hidden>0 で言葉側に MLP
 //   vla_cli eval policy.json feats.bin temb.bin instr.json split              split: train / test / fixed
 //   vla_cli act image_weights.bin policy.json temb.bin instr.json seed text_no 1 つのシーンで 1 つの指示を実行
 //   vla_cli textweb web_dir html5_entities.txt full_text_weights.bin 文...      ブラウザ用の小分けの言葉側で文をベクトルにし、元の重みと比べる
@@ -91,11 +91,12 @@ int main(int argc, char** argv) {
             auto texts = all_texts(nlohmann::json::parse(read_file(argv[4])));
             int rank = argc > 6 ? std::atoi(argv[6]) : 64, steps = argc > 7 ? std::atoi(argv[7]) : 300;
             double lr = argc > 8 ? std::atof(argv[8]) : 3e-3, lam = argc > 9 ? std::atof(argv[9]) : 1e-4;
+            int hidden = argc > 10 ? std::atoi(argv[10]) : 0;
             auto S = make_samples(F.seeds, texts, "train");
-            std::printf("scenes %zu, samples %zu, rank %d, steps %d, lr %g, lam %g\n", F.seeds.size(), S.size(), rank, steps, lr, lam);
+            std::printf("scenes %zu, samples %zu, rank %d, steps %d, lr %g, lam %g, hidden %d\n", F.seeds.size(), S.size(), rank, steps, lr, lam, hidden);
             double t0 = now();
-            auto P = train(F, temb, (int)nt, S, rank, steps, lr, lam, stdout);
-            save_policy(P, argv[5], {{"scenes", F.seeds.size()}, {"samples", S.size()}, {"rank", rank}, {"steps", steps}, {"lr", lr}, {"lam", lam}});
+            auto P = train(F, temb, (int)nt, S, rank, steps, lr, lam, stdout, hidden);
+            save_policy(P, argv[5], {{"scenes", F.seeds.size()}, {"samples", S.size()}, {"rank", rank}, {"steps", steps}, {"lr", lr}, {"lam", lam}, {"hidden", hidden}});
             std::printf("trained by C++ -> %s (%.0f s)\n", argv[5], now() - t0);
             return 0;
         }
