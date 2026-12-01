@@ -1,0 +1,32 @@
+{
+  "_": "指示文の雛形。{C} 物の色、{S} 物の形、{P} 皿の色。train は学習、test は評価だけに使う（言い換えへの強さを見る）。fixed はデモの決まった言葉",
+  "color_ja": ["赤い", "青い", "緑の", "黄色い", "紫の", "オレンジの"],
+  "color_en": ["red", "blue", "green", "yellow", "purple", "orange"],
+  "shape_ja": [["四角", "箱", "積み木"], ["ボール", "玉"], ["三角"]],
+  "shape_en": [["cube", "block", "box"], ["ball", "sphere"], ["triangle"]],
+  "train_ja": [
+    "{C}{S}を{P}お皿に置いて",
+    "{C}{S}を{P}皿にのせて",
+    "{P}お皿に{C}{S}を入れて",
+    "{C}{S}を{P}皿へ",
+    "{C}{S}を{P}お皿の上に移動して",
+    "{C}{S}をつかんで{P}お皿に置く"
+  ],
+  "train_en": [
+    "put the {C} {S} on the {P} plate",
+    "place the {C} {S} onto the {P} plate",
+    "move the {C} {S} to the {P} plate",
+    "pick up the {C} {S} and put it on the {P} dish",
+    "{C} {S} to the {P} plate"
+  ],
+  "test_ja": [
+    "{P}皿の上に{C}{S}を持っていって",
+    "{C}{S}を取って{P}お皿にお願い",
+    "{C}{S}は{P}お皿へ片付けて"
+  ],
+  "test_en": [
+    "drop the {C} {S} in the {P} bowl",
+    "could you bring the {C} {S} over to the {P} plate"
+  ],
+  "fixed": "{C}{S}を{P}お皿に置いて"
+}

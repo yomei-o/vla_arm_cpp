@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>言葉で動くアーム</title>
+<style>
+:root {
+  --bg: #f3f4f7; --fg: #1c2030; --sub: #5d6377; --card: #fff; --line: #dde0e8;
+  --accent: #3b5bdb; --pick: #e03131; --place: #1971c2; --bar: #e6e8ef; --btn2: #3a4054;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #12141a; --fg: #e7e9f0; --sub: #9aa0b4; --card: #1b1e27; --line: #2d3140; --bar: #272b38; --accent: #748ffc; --btn2: #3c4358; --pick: #ff6b6b; --place: #4dabf7; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; line-height: 1.6; }
+main { max-width: 920px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 1.6rem; margin: 8px 0 4px; }
+h1 span { color: var(--accent); }
+.lead { color: var(--sub); margin: 0 0 12px; font-size: .95rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button { appearance: none; border: 0; background: var(--btn2); color: #fff; border-radius: 999px;
+  padding: 10px 16px; font-size: .98rem; cursor: pointer; font-family: inherit; font-weight: 600; }
+button.primary { background: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+select { font: inherit; font-size: 1rem; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+#prog { height: 6px; background: var(--bar); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+#prog > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+#status { font-size: .9rem; color: var(--sub); margin-top: 8px; min-height: 1.4em; }
+.grid { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; align-items: start; }
+@media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+#world { width: 100%; display: block; border-radius: 10px; touch-action: none; background: #333; }
+#eye { width: 100%; display: block; border-radius: 8px; image-rendering: pixelated; background: #333; }
+.eyeh { font-size: .88rem; font-weight: 700; margin: 0 0 4px; }
+.legend { font-size: .8rem; color: var(--sub); margin-top: 4px; }
+.legend b.p { color: var(--pick); } .legend b.q { color: var(--place); }
+#say { font-size: 1.25rem; font-weight: 800; margin: 10px 0 2px; min-height: 1.6em; }
+#result { color: var(--sub); font-size: .9rem; min-height: 1.4em; }
+#result.ok { color: #2b8a3e; } #result.ng { color: var(--pick); }
+.note { font-size: .84rem; color: var(--sub); }
+.note a { color: inherit; }
+table.res { border-collapse: collapse; font-size: .82rem; width: 100%; margin: 8px 0; }
+table.res td, table.res th { border-bottom: 1px solid var(--line); padding: 3px 6px; text-align: right; }
+table.res td:first-child, table.res th:first-child { text-align: left; }
+.free { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+#free { flex: 1; min-width: 200px; font: inherit; font-size: 1rem; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+.ex { margin: 6px 0 2px; gap: 6px; }
+.ex button { padding: 4px 10px; font-size: .82rem; background: var(--bar); color: var(--fg); font-weight: 500; }
+.chk { font-size: .85rem; color: var(--sub); display: inline-flex; gap: 4px; align-items: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>言葉で動く<span>ロボットアーム</span></h1>
+  <p class="lead">AI がカメラで机を見て、言葉を読み、アームを動かします（VLA：Vision・Language・Action）。目と言葉は Google の SigLIP 2、動きは小さな学習した層。全部 C++ で書いて WebAssembly にし、ブラウザの中で計算します。</p>
+
+  <div class="card">
+    <div class="row">
+      <select id="item" aria-label="動かす物"></select><span>を</span>
+      <select id="plate" aria-label="置く皿"></select><span>に置いて</span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="go" disabled>実行</button>
+      <button id="rand" disabled>おまかせ</button>
+      <button id="newscene">新しい机</button>
+      <label class="chk"><input type="checkbox" id="slow"> ゆっくり</label>
+    </div>
+    <div class="free">
+      <div class="row">
+        <input id="free" type="text" placeholder="自由に指示（例：ボールを赤いお皿に移して）" disabled>
+        <button class="primary" id="freego" disabled>言う</button>
+      </div>
+      <div class="row ex" id="examples"></div>
+      <div class="note" id="tstatus">自由な文を初めて使うとき、言葉側の AI（約 96MB）を読み込みます。</div>
+    </div>
+    <div id="prog"><div></div></div>
+    <div id="status">AI モデル（約 96MB）を読み込んでいます…</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <canvas id="world" width="512" height="600"></canvas>
+      <div id="say"></div>
+      <div id="result"></div>
+      <p class="note" style="margin:6px 0 0">物はドラッグで動かせます。</p>
+    </div>
+    <div class="card">
+      <p class="eyeh">AI の目（カメラ画像 256×256 と 8×8 のマス）</p>
+      <canvas id="eye" width="256" height="256"></canvas>
+      <div class="legend"><b class="p">赤</b>：つかむ場所の確率　<b class="q">青</b>：置く場所の確率　×：決めた点</div>
+      <div class="row" style="margin-top:6px">
+        <label class="chk"><input type="checkbox" id="showp" checked> つかむ</label>
+        <label class="chk"><input type="checkbox" id="showq" checked> 置く</label>
+      </div>
+      <p class="note" id="timing"></p>
+    </div>
+  </div>
+
+  <div class="card note" id="about">
+    <p style="margin-top:0"><b>しくみ</b></p>
+    <ol>
+      <li><b>見る</b>：机を上から撮った 256×256 の画像を SigLIP 2 ViT-B/32 の画像側に通し、32×32 画素ごとの 8×8＝64 マスの特徴（768 次元）を取り出します。</li>
+      <li><b>読む</b>：指示文を SigLIP 2 の言葉側に通して 768 次元のベクトルにします。選んだ文は前もって計算したもの、自由な文はその場でブラウザが計算します（語彙 25.6 万語の表は、文に出た語の塊だけ取ってきます）。</li>
+      <li><b>動く</b>：小さな層（双線形、ランク 64）が、マスごとに「ここをつかむ」「ここに置く」の点数を出します。一番高いマスのまわり 3×3 の重心が、アームの行き先です。</li>
+    </ol>
+    <p>学習したのは 3 の層だけです（SigLIP 2 は凍結）。机の絵は C++ で描いた 3000 枚、指示は日本語と英語の 11 通りの言い方です。</p>
+    <p style="margin-bottom:0">ソース：<a href="https://github.com/yomei-o/vla_arm_cpp">github.com/yomei-o/vla_arm_cpp</a>（C++ と Python で同じ計算）。SigLIP 2 の重みは Google（Apache 2.0）。</p>
+  </div>
+</main>
+<script src="vla.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const COLOR_JA = ["赤い", "青い", "緑の", "黄色い", "紫の", "オレンジの"];
+const SHAPE_JA = ["四角", "ボール", "三角"];
+const COLOR_CSS = ["#d72626", "#2355d7", "#239b3c", "#ebc823", "#8737b4", "#f07d19"];
+const status = (s) => { $("status").textContent = s; };
+let R = null, scene = null, texts = null, busy = false, last = null;
+const PLATE_R = 34;   // 公開中の vla.js（cpp/scene.hpp）と同じ
+const W = 512, SC = 2, BASE = [128, 284], L1 = 165, L2 = 165, HOME = [215, 272];   // HOME: 待機位置（カメラに写らない下の帯）
+const arm = { x: HOME[0], y: HOME[1], z: 1, open: 1, held: -1, ox: 0, oy: 0 };   // held: 持っている物、ox/oy: 手からのずれ
+
+// ---------------------------------------------------------------- AI（worker）
+const worker = new Worker("worker.js");
+let waiting = null;
+worker.onmessage = (e) => {
+  const d = e.data;
+  if (d.type === "progress") { $("prog").firstElementChild.style.width = (100 * d.got / d.total).toFixed(1) + "%"; status(`AI モデルを読み込んでいます… ${(d.got / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MB`); }
+  else if (d.type === "ready") { texts = d.texts; $("prog").style.display = "none"; status("準備できました。物と皿を選ぶか、自由に打って動かしてください。"); setBusy(false); }
+  else if (d.type === "act") { const w = waiting; waiting = null; if (w) w(d); }
+  else if (d.type === "tprogress") $("tstatus").textContent = `言葉側の AI を読み込んでいます… ${(d.got / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MB`;
+  else if (d.type === "tready") $("tstatus").textContent = "言葉側の AI を読み込みました。日本語でも英語でも打てます。";
+  else if (d.type === "error") { status("エラー: " + d.msg); const w = waiting; waiting = null; if (w) w(null); }
+};
+worker.postMessage({ type: "init" });
+// req: { type: "act", text: 決まった文の番号 } か { type: "say", text: 自由な文 }
+const ask = (rgb, req) => new Promise((res) => { waiting = res; worker.postMessage({ ...req, rgb }, [rgb.buffer]); });
+function setBusy(b) { busy = b; for (const id of ["go", "rand", "free", "freego"]) $(id).disabled = b || !texts; for (const x of document.querySelectorAll("#examples button")) x.disabled = b || !texts; }
+
+// ---------------------------------------------------------------- 描画
+const wctx = $("world").getContext("2d"), ectx = $("eye").getContext("2d");
+function sceneImage(size, ss, held, hx, hy, lift) {
+  const p = R._vla_render(size, ss, held, hx, hy, lift);
+  return new ImageData(new Uint8ClampedArray(R.HEAPU8.buffer, p, size * size * 4).slice(), size, size);
+}
+function ik(x, y) {
+  let dx = x - BASE[0], dy = y - BASE[1], d = Math.hypot(dx, dy);
+  const m = L1 + L2 - 1; if (d > m) { dx *= m / d; dy *= m / d; d = m; }
+  const a = Math.atan2(dy, dx), b = Math.acos((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d));
+  return [BASE[0] + L1 * Math.cos(a + b), BASE[1] + L1 * Math.sin(a + b), BASE[0] + dx, BASE[1] + dy];
+}
+function drawWorld(ss) {
+  wctx.putImageData(sceneImage(W, ss, arm.held, arm.x + arm.ox, arm.y + arm.oy, arm.z), 0, 0);
+  wctx.fillStyle = "#2b2f3a"; wctx.fillRect(0, W, W, 600 - W);
+  // アーム（高いほどカメラに近いので大きく）
+  const [ex, ey, hx, hy] = ik(arm.x, arm.y), s = SC, k = 1 + 0.25 * arm.z;
+  wctx.lineCap = "round";
+  wctx.strokeStyle = "rgba(0,0,0,.25)"; wctx.lineWidth = 26;
+  wctx.beginPath(); wctx.moveTo(BASE[0] * s + 10, BASE[1] * s + 12); wctx.lineTo(ex * s + 10, ey * s + 12); wctx.lineTo(hx * s + 10 + 20 * arm.z, hy * s + 12 + 26 * arm.z); wctx.stroke();
+  wctx.strokeStyle = "#c9ced8"; wctx.lineWidth = 24;
+  wctx.beginPath(); wctx.moveTo(BASE[0] * s, BASE[1] * s); wctx.lineTo(ex * s, ey * s); wctx.stroke();
+  wctx.strokeStyle = "#e9ecf2"; wctx.lineWidth = 18 * k;
+  wctx.beginPath(); wctx.moveTo(ex * s, ey * s); wctx.lineTo(hx * s, hy * s); wctx.stroke();
+  for (const [x, y, r] of [[BASE[0], BASE[1], 22], [ex, ey, 14]]) { wctx.fillStyle = "#5c6478"; wctx.beginPath(); wctx.arc(x * s, y * s, r, 0, 7); wctx.fill(); }
+  // つかむ手（2 本の指）
+  const ang = Math.atan2(hy - ey, hx - ex), g = (10 + 16 * arm.open) * k;
+  wctx.save(); wctx.translate(hx * s, hy * s); wctx.rotate(ang);
+  wctx.fillStyle = "#4a5266"; wctx.fillRect(-8 * k, -(g + 7 * k), 26 * k, 7 * k); wctx.fillRect(-8 * k, g, 26 * k, 7 * k);
+  wctx.fillStyle = "#5c6478"; wctx.beginPath(); wctx.arc(0, 0, 11 * k, 0, 7); wctx.fill();
+  wctx.restore();
+}
+function drawEye(cam, r) {
+  ectx.putImageData(cam, 0, 0);
+  if (!r) return;
+  const cell = 32;
+  for (const [key, col, on] of [["hp", [224, 49, 49], $("showp").checked], ["hq", [25, 113, 194], $("showq").checked]]) {
+    if (!on) continue;
+    const h = r[key], mx = Math.max(...h);
+    for (let i = 0; i < 64; i++) {
+      const a = 0.65 * h[i] / mx; if (a < 0.03) continue;
+      ectx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${a})`; ectx.fillRect((i % 8) * cell, Math.floor(i / 8) * cell, cell, cell);
+    }
+    const [x, y] = key === "hp" ? r.pick : r.place;
+    ectx.strokeStyle = "#fff"; ectx.lineWidth = 3;
+    ectx.beginPath(); ectx.moveTo(x - 7, y - 7); ectx.lineTo(x + 7, y + 7); ectx.moveTo(x + 7, y - 7); ectx.lineTo(x - 7, y + 7); ectx.stroke();
+    ectx.strokeStyle = `rgb(${col})`; ectx.lineWidth = 1.5; ectx.stroke();
+  }
+}
+for (const id of ["showp", "showq"]) $(id).onchange = () => last && drawEye(last.cam, last.r);
+
+// ---------------------------------------------------------------- 選択肢
+function fillSelects() {
+  const si = $("item"), sp = $("plate"); si.innerHTML = ""; sp.innerHTML = "";
+  scene.items.forEach((it, i) => { const o = document.createElement("option"); o.value = i; o.textContent = COLOR_JA[it.color] + SHAPE_JA[it.shape]; si.appendChild(o); });
+  scene.plates.forEach((p, i) => { const o = document.createElement("option"); o.value = i; o.textContent = COLOR_JA[p.color] + "お皿"; sp.appendChild(o); });
+}
+function newScene(seed) {
+  scene = JSON.parse(R.UTF8ToString(R._vla_new_scene(seed)));
+  fillSelects(); fillExamples(); Object.assign(arm, { x: HOME[0], y: HOME[1], z: 1, open: 1, held: -1 });
+  drawWorld(2); last = null; ectx.putImageData(sceneImage(256, 4, -1, 0, 0, 0), 0, 0);
+  $("say").textContent = ""; $("result").textContent = ""; $("result").className = "";
+}
+
+// ---------------------------------------------------------------- 動き
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function tween(to, ms) {
+  const from = { x: arm.x, y: arm.y, z: arm.z, open: arm.open };
+  if ($("slow").checked) ms *= 2.5;
+  return new Promise((res) => {
+    const t0 = performance.now();
+    const step = (now) => {
+      const u = Math.min(1, (now - t0) / ms), e = u < .5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+      for (const k in to) arm[k] = from[k] + (to[k] - from[k]) * e;
+      drawWorld(1);
+      if (u < 1) requestAnimationFrame(step); else { drawWorld(2); res(); }
+    };
+    requestAnimationFrame(step);
+  });
+}
+// 決まった文: run({ item, plate })、自由な文: run({ say })
+async function run(q) {
+  if (busy || !texts) return; setBusy(true);
+  scene = JSON.parse(R.UTF8ToString(R._vla_scene()));
+  let req, want = null;
+  if (q.say !== undefined) { req = { type: "say", text: q.say }; $("say").textContent = "「" + q.say + "」"; }
+  else {
+    const it = scene.items[q.item], pl = scene.plates[q.plate];
+    const ti = texts.findIndex((t) => t.c === it.color && t.s === it.shape && t.p === pl.color);
+    req = { type: "act", text: ti }; want = q; $("say").textContent = "「" + texts[ti].text + "」";
+  }
+  $("result").textContent = q.say !== undefined ? "読んで、見ています…" : "見ています…"; $("result").className = "";
+  const cam = sceneImage(256, 4, -1, 0, 0, 0);
+  const rgb = new Uint8Array(256 * 256 * 3); for (let i = 0; i < 256 * 256; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = cam.data[i * 4 + c];
+  const r = await ask(rgb, req);
+  if (!r) { setBusy(false); return; }
+  last = { cam, r }; drawEye(cam, r);
+  $("timing").textContent = (r.ntok ? `読む ${r.ntok} トークン（表の塊を ${r.fetched} 個取得 ${r.ms_fetch.toFixed(0)} ms、計算 ${r.ms_read.toFixed(0)} ms）・` : "") +
+    `見る ${r.ms_see.toFixed(0)} ms ・ 動きを決める ${r.ms_act.toFixed(1)} ms`;
+  $("result").textContent = "動いています…";
+  const [px, py] = r.pick, [qx, qy] = r.place;
+  await tween({ x: px, y: py, z: 1, open: 1 }, 800);
+  await tween({ z: 0.05 }, 400);
+  const got = R._vla_grasp(px, py);
+  await tween({ open: got >= 0 ? 0.15 : 0 }, 250);
+  if (got >= 0) { arm.held = got; arm.ox = scene.items[got].x - px; arm.oy = scene.items[got].y - py; }
+  await tween({ z: 1 }, 400);
+  if (got < 0) {
+    await tween({ open: 1 }, 200); await tween({ x: HOME[0], y: HOME[1] }, 700);
+    $("result").textContent = "空振りしました（つかむ点の近くに物がありません）"; $("result").className = "ng";
+  } else {
+    // 置く点の近くで、ほかの物と重ならない所へ
+    const [fx, fy] = JSON.parse(R.UTF8ToString(R._vla_put(got, qx + arm.ox, qy + arm.oy)));
+    R._vla_set_item(got, scene.items[got].x, scene.items[got].y);
+    await tween({ x: fx - arm.ox, y: fy - arm.oy }, 900);
+    await tween({ z: 0.12 }, 350);
+    R._vla_set_item(got, fx, fy); arm.held = -1; arm.ox = arm.oy = 0;
+    await tween({ open: 1 }, 200);
+    await tween({ z: 1 }, 300);
+    await tween({ x: HOME[0], y: HOME[1] }, 700);
+    scene = JSON.parse(R.UTF8ToString(R._vla_scene()));
+    const moved = scene.items[got], name = COLOR_JA[moved.color] + SHAPE_JA[moved.shape];
+    const on = scene.plates.findIndex((p) => Math.hypot(moved.x - p.x, moved.y - p.y) < PLATE_R - 10);
+    const where = on >= 0 ? COLOR_JA[scene.plates[on].color] + "お皿" : null;
+    if (want) {
+      if (got === want.item && on === want.plate) { $("result").textContent = "できました"; $("result").className = "ok"; }
+      else if (got !== want.item) { $("result").textContent = `違う物（${name}）をつかみました`; $("result").className = "ng"; }
+      else { $("result").textContent = where ? `違うお皿（${where}）に置きました` : "お皿からはずれました"; $("result").className = "ng"; }
+    } else {
+      $("result").textContent = where ? `${name}を${where}に置きました` : `${name}をつかみましたが、お皿の外に置きました`;
+      $("result").className = where ? "ok" : "ng";
+    }
+  }
+  setBusy(false);
+}
+
+$("go").onclick = () => run({ item: +$("item").value, plate: +$("plate").value });
+$("rand").onclick = () => {
+  const i = Math.floor(Math.random() * scene.items.length), p = Math.floor(Math.random() * scene.plates.length);
+  $("item").value = i; $("plate").value = p; run({ item: i, plate: p });
+};
+const sayFree = () => { const t = $("free").value.trim(); if (t) run({ say: t }); };
+$("freego").onclick = sayFree;
+$("free").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) sayFree(); };
+$("free").onfocus = () => worker.postMessage({ type: "loadtext" });
+// 今の机に合わせた例文
+const EN_C = ["red", "blue", "green", "yellow", "purple", "orange"];
+function fillExamples() {
+  const ex = $("examples"); ex.innerHTML = ""; const c = scene.items, p = scene.plates, out = [];
+  const it = c[Math.floor(Math.random() * c.length)], pl = p[Math.floor(Math.random() * p.length)];
+  const colorOnly = ["赤いの", "青いの", "緑のやつ", "黄色いの", "紫のやつ", "オレンジのやつ"][it.color];
+  out.push(`${COLOR_JA[it.color]}${["箱", "玉", "三角形"][it.shape]}を${COLOR_JA[pl.color]}お皿にのせて`);
+  if (c.filter((o) => o.color === it.color).length === 1) out.push(`${colorOnly}を${COLOR_JA[pl.color]}皿に移して`);
+  if (c.filter((o) => o.shape === it.shape).length === 1) out.push(`${SHAPE_JA[it.shape]}を${COLOR_JA[pl.color]}お皿まで運んで`);
+  out.push(`put the ${EN_C[it.color]} ${["cube", "ball", "triangle"][it.shape]} on the ${EN_C[pl.color]} plate`);
+  for (const t of out) {
+    const b = document.createElement("button"); b.textContent = t; b.disabled = busy || !texts;
+    b.onclick = () => { $("free").value = t; run({ say: t }); }; ex.appendChild(b);
+  }
+}
+$("newscene").onclick = () => { if (!busy) newScene(Math.floor(Math.random() * 1e9) + 1000000); };
+
+// ---------------------------------------------------------------- ドラッグ
+let drag = null;
+function toTable(e) { const r = $("world").getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width / SC, (e.clientY - r.top) * 600 / r.height / SC]; }
+$("world").onpointerdown = (e) => {
+  if (busy) return; const [x, y] = toTable(e);
+  scene = JSON.parse(R.UTF8ToString(R._vla_scene()));
+  let best = -1, bd = 22; scene.items.forEach((it, i) => { const d = Math.hypot(it.x - x, it.y - y); if (d < bd) { bd = d; best = i; } });
+  if (best >= 0) { drag = { i: best, dx: scene.items[best].x - x, dy: scene.items[best].y - y }; $("world").setPointerCapture(e.pointerId); }
+};
+$("world").onpointermove = (e) => {
+  if (!drag) return; const [x, y] = toTable(e);
+  R._vla_set_item(drag.i, Math.min(240, Math.max(16, x + drag.dx)), Math.min(240, Math.max(16, y + drag.dy))); drawWorld(1);
+};
+$("world").onpointerup = () => { if (drag) { drag = null; drawWorld(2); ectx.putImageData(sceneImage(256, 4, -1, 0, 0, 0), 0, 0); last = null; } };
+
+VlaModule().then((m) => { R = m; newScene(Math.floor(Math.random() * 1e9) + 1000000); });
+</script>
+</body>
+</html>
